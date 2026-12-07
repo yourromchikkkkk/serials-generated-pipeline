@@ -8,6 +8,7 @@ the fal.ai catalog entry for whichever model id is configured in .env if it's sw
 different provider."""
 
 import base64
+import math
 from functools import lru_cache
 from typing import Any
 from urllib.request import urlopen
@@ -17,10 +18,31 @@ from fal_client.client import FalClientHTTPError
 
 from pipeline.config import get_settings
 
-# fal.ai's kling-video image-to-video app only accepts these two literal duration values (as
-# strings, not numbers) — see the 422 this snaps around. Specific to the default FAL_VIDEO_MODEL;
-# revisit if that's swapped for a provider with different duration constraints.
-_KLING_ALLOWED_DURATIONS_SEC = (5, 10)
+# Kling 1.x image-to-video on fal.ai only accepts "5" or "10" (as strings) and calls the input
+# `image_url`. Kling 4.0 (`kling/v4/image-to-video`) takes `start_image_url` and any integer
+# duration from 3 to 30 s. Both shapes are supported so either can be benchmarked; v1.6 is the
+# default (see bench/REPORT.md).
+_LEGACY_KLING_DURATIONS_SEC = (5, 10)
+_KLING_V4_DURATION_RANGE_SEC = (3, 30)
+
+
+def _is_legacy_kling(model: str) -> bool:
+    return "kling-video/v1" in model
+
+
+def video_duration_for(seconds: float, model: str | None = None) -> int:
+    """The clip length `model` (default: the configured video model) will actually produce for a
+    request of `seconds`: the shortest allowed length that covers it, capped at the maximum."""
+    if _is_legacy_kling(model or get_settings().fal_video_model):
+        return next((d for d in _LEGACY_KLING_DURATIONS_SEC if d >= seconds), _LEGACY_KLING_DURATIONS_SEC[-1])
+    low, high = _KLING_V4_DURATION_RANGE_SEC
+    return max(low, min(high, math.ceil(seconds)))
+
+
+def max_video_duration(model: str | None = None) -> int:
+    if _is_legacy_kling(model or get_settings().fal_video_model):
+        return _LEGACY_KLING_DURATIONS_SEC[-1]
+    return _KLING_V4_DURATION_RANGE_SEC[1]
 
 _TRUNCATE_AFTER = 200
 
@@ -72,9 +94,11 @@ def upload_bytes(data: bytes, content_type: str) -> str:
     return get_fal_client().upload(data, content_type)
 
 
-def generate_character_image(prompt: str, seed: int | None = None) -> tuple[str, int]:
-    """Returns (media_url, seed_used)."""
+def generate_character_image(prompt: str, seed: int | None = None, image_size: str | None = None) -> tuple[str, int]:
+    """Returns (media_url, seed_used). `image_size` is a flux preset, e.g. "portrait_16_9"."""
     arguments: dict = {"prompt": prompt}
+    if image_size is not None:
+        arguments["image_size"] = image_size
     if seed is not None:
         arguments["seed"] = seed
     result = _subscribe(get_settings().fal_character_model, arguments)
@@ -82,15 +106,17 @@ def generate_character_image(prompt: str, seed: int | None = None) -> tuple[str,
     return image["url"], image.get("seed", seed or 0)
 
 
-def generate_video(image_data_uri: str, prompt: str, duration_sec: float) -> str:
+def generate_video(image_data_uri: str, prompt: str, duration_sec: float, model: str | None = None) -> str:
     """Returns the generated clip's media url. `image_data_uri` must be a `data:` URI, not a
     plain URL — fal.ai's servers can't reach a locally-hosted MinIO URL, and require HTTPS or a
     Data URI regardless."""
-    nearest = min(_KLING_ALLOWED_DURATIONS_SEC, key=lambda d: abs(d - duration_sec))
-    result = _subscribe(
-        get_settings().fal_video_model,
-        {"image_url": image_data_uri, "prompt": prompt, "duration": str(nearest)},
-    )
+    model = model or get_settings().fal_video_model
+    duration = video_duration_for(duration_sec, model)
+    if _is_legacy_kling(model):
+        arguments = {"image_url": image_data_uri, "prompt": prompt, "duration": str(duration)}
+    else:
+        arguments = {"start_image_url": image_data_uri, "prompt": prompt, "duration": duration}
+    result = _subscribe(model, arguments)
     return result["video"]["url"]
 
 

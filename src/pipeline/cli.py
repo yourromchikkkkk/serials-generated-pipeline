@@ -88,7 +88,50 @@ def build_parser() -> argparse.ArgumentParser:
         help="Sync-confidence cutoff for the lip-sync gate (0-1)",
     )
 
+    mvp_parser = subparsers.add_parser(
+        "mvp", help="v0: idea -> 8-30 s vertical video in one command (no Docker, no prompts)"
+    )
+    mvp_parser.add_argument("script", nargs="?", help="1-3 sentence idea; quoted lines are spoken verbatim")
+    mvp_parser.add_argument("--file", "-f", type=Path, help="Path to a file containing the idea")
+    mvp_parser.add_argument("--out-dir", type=Path, default=Path("runs"), help="Where run folders are written")
+    mvp_parser.add_argument("--plan-only", action="store_true", help="Stop after the LLM plan (no paid media calls)")
+
+    bench_parser = subparsers.add_parser(
+        "bench", help="Compare video models on the same plan, voices and images (paid calls)"
+    )
+    bench_parser.add_argument("--ideas", type=Path, default=Path("bench/ideas.json"), help="Test set JSON")
+    bench_parser.add_argument(
+        "--models", help="Comma-separated fal video endpoints (default: Kling v4 vs Kling v1.6 standard)"
+    )
+    bench_parser.add_argument("--only", help="Comma-separated idea ids to run (default: all)")
+    bench_parser.add_argument("--out-dir", type=Path, default=Path("bench/runs"), help="Where bench folders go")
+    bench_parser.add_argument("--concurrency", type=int, default=6, help="Max concurrent video+lip-sync chains")
+
     return parser
+
+
+def _run_mvp(args: argparse.Namespace) -> int:
+    from pipeline.mvp.run import run_mvp
+
+    try:
+        run_dir = run_mvp(_read_script(args), out_root=args.out_dir, plan_only=args.plan_only)
+    except Exception as exc:
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"details: {args.out_dir}/<run_id>/run.json", file=sys.stderr)
+        return 1
+    final = run_dir / "final.mp4"
+    print(final if final.exists() else run_dir / "run.json")
+    return 0
+
+
+def _run_bench(args: argparse.Namespace) -> int:
+    from pipeline.mvp.bench import DEFAULT_MODELS, run_bench
+
+    models = [m.strip() for m in args.models.split(",")] if args.models else list(DEFAULT_MODELS)
+    only = {i.strip() for i in args.only.split(",")} if args.only else None
+    bench_dir = run_bench(args.ideas, models, args.out_dir, args.concurrency, only)
+    print(bench_dir / "summary.md")
+    return 0
 
 
 def _read_script(args: argparse.Namespace) -> str:
@@ -110,6 +153,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+
+    if args.command == "mvp":
+        return _run_mvp(args)
+
+    if args.command == "bench":
+        return _run_bench(args)
 
     if args.command == "run":
         configure_langsmith()

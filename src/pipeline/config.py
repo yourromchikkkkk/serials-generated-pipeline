@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     vision_gate_model: str = "openai/gpt-4o-mini"
     stt_model: str = "gpt-4o-mini-transcribe"
 
+    # v0 MVP (`pipeline mvp`): called directly through the litellm SDK, no proxy. Any litellm
+    # model string works; the matching provider key above is passed explicitly.
+    mvp_llm_model: str = "openai/gpt-4o-mini"
+    mvp_stt_model: str = "openai/gpt-4o-mini-transcribe"
+
     # fal.ai
     fal_key: str | None = None
     fal_character_model: str = "fal-ai/flux/dev"

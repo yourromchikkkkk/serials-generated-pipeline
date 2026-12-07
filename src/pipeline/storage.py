@@ -22,11 +22,3 @@ def save_run(run: Run) -> None:
         run.model_dump(),
         upsert=True,
     )
-
-
-def load_run(run_id: str) -> Run | None:
-    document = get_runs_collection().find_one({"run_id": run_id})
-    if document is None:
-        return None
-    document.pop("_id", None)
-    return Run.model_validate(document)

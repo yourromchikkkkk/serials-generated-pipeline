@@ -1,0 +1,17 @@
+[
+  {
+    "id": "elevator",
+    "why": "2 speakers, 2 short locked lines, contraction in the line (verbatim risk)",
+    "file": "test_scripts/1/test_script.txt"
+  },
+  {
+    "id": "odysseus",
+    "why": "4 shots, period costume, outdoor night lighting; checks identity across shots",
+    "file": "test_scripts/2/test_script_v2.txt"
+  },
+  {
+    "id": "barista",
+    "why": "one-sentence idea with no quoted lines: the LLM writes the dialogue (free mode)",
+    "text": "A tired barista at closing time realizes the last customer ordering a coffee is her own future self."
+  }
+]
