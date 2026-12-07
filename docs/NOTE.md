@@ -1,143 +1,134 @@
 # AI-generated vertical series: pipeline note
 
-Roman Korin · repo: https://github.com/yourromchikkkkk/serials-generated-pipeline
+Roman Korin · [repo](https://github.com/yourromchikkkkk/serials-generated-pipeline) · examples:
+[elevator.mp4](https://github.com/yourromchikkkkk/serials-generated-pipeline/releases/download/v0-examples/elevator.mp4),
+[odysseus.mp4](https://github.com/yourromchikkkkk/serials-generated-pipeline/releases/download/v0-examples/odysseus.mp4)
 
-<!-- DRAFT. Sections marked [YOU] are yours to write: Part 1 must be written without AI per the
-task, and Part 5 is a personal reflection. Everything else is a draft to edit. Target: 2 pages. -->
+**This is my second iteration of the task, reworked based on the feedback I received on the
+first one.** What changed, point by point:
 
-## TL;DR
+| Feedback on the first iteration | What I did in this one |
+|---|---|
+| the complex 9-stage architecture hid the simple starting point and the path from prototype to a larger system | built v0: one command, five steps, no database or human checkpoints; the full graph is now framed as where v0 grows, step by step, each step tied to the failure it fixes (Part 2) |
+| no analysis behind the model choice: no comparison on the same prompts, no cost or generation-time numbers | built a benchmark that runs models on identical inputs with live prices and blind rating; Kling v4 vs v1.6 measured and the choice justified with numbers (Model choice) |
+| too generic, not enough of my own view on generating video series specifically | the note now centres on what is specific to video: word-for-word speech as a hard gate, voice before video so failures cost cents, the video model as ~95% of cost, lip-sync as the weakest step |
+| metrics had no test dataset and no priorities | a tagged test set, regression tiers by cost, a ship rule, and a first-week vs. later table (Part 3) |
+| several pages on the orchestrator comparison | cut to one paragraph; the space goes to generation choices and measurements |
 
 - `uv run pipeline mvp "<idea>"` → one 8–30 s vertical video whose spoken lines match the input
   word for word. Five steps, no database, no human checkpoints.
-- The word-for-word line is enforced by construction (quoted lines never pass through an LLM) and
-  then checked twice by speech-to-text: on each voice take, and on the delivered file.
-- `uv run pipeline bench` compares pipeline variants on identical inputs and reports cost, latency,
-  pass rates and a blind review page. First result: the video model is ~95% of the cost of a video.
+- Word-for-word is enforced by construction (quoted lines never pass through an LLM) and checked
+  twice by speech-to-text: on each voice take, and on the delivered file.
+- `uv run pipeline bench` compares variants on identical inputs: cost, latency, pass rates, blind
+  review. First finding: the video model is ~95% of the cost of a video.
 
-## Part 1. Stack [YOU]
+## Part 1. Stack
 
-<!-- Write this yourself (task rule: no AI). Suggested shape, ~1/3 page:
-- Orchestration in 3-4 lines: v0 is a plain script on purpose; LangGraph is where it goes once
-  there are real branches, loops and human pauses (link ROADMAP for the rest).
-- The decisions that matter more for video: one generation vendor (fal.ai) and why; why
-  image -> video -> lip-sync instead of a model that generates speech itself (it can't guarantee
-  the exact line); why voice is generated first.
-- Risks of the chosen stack. -->
+**Orchestration: LangGraph.** LangGraph is built on a graph model, which fits naturally with how
+our process actually works: not a straight line, but a flow with real decision points. Rejected:
+n8n doesn't hold up once workflows get complex and need proper fallback or retry logic. AutoGen is
+built around agents talking to each other rather than following an explicit workflow. With CrewAI,
+our process is closer to a strict multi-stage pipeline with hard decision gates than a team
+collaborating. Temporal: bringing it in now would be over-engineering.
+
+**Inference: LiteLLM.** Since it's open source, model routing becomes part of our own platform
+layer and we can change the logic ourselves whenever we need to. The cost is operational: we have
+to deploy, monitor, and scale it ourselves.
+
+**Generation: fal.ai.** It offers a single SDK across image, video, audio, and 3D generation, it
+runs roughly 30 to 40 percent cheaper than Replicate, and it has the widest model selection of the
+three (Eden AI, Replicate, fal.ai). fal.ai already covers lip-sync too, so there's no need to bring
+in a separate vendor for it. **Montage: FFmpeg.** It's open source, handles pretty much any audio
+or video format we'd throw at it, and it's the last step in the pipeline.
+
+**Risks.** There's no self-hosted alternative in the generation space, so it's inherently an extra
+point of failure for the whole system. Self-hosting LiteLLM means staying on top of updates and
+keeping the service properly isolated, which is real ongoing work, not a one-off.
 
 ## Part 2. Data flow
 
-### v0: what runs today
-
-| # | Step | Produces | Why it's here |
+| # | v0 step | Produces | Why |
 |---|---|---|---|
-| 1 | **Plan**: one LLM call, structured output (Pydantic) | `Plan`: setting, characters (appearance, voice), one shot per line with a motion prompt | Quoted lines are pulled out of the input by regex and locked; the LLM's copy is thrown away, so it can't paraphrase. No quotes → the LLM writes 1–2 lines once, then those are locked. |
-| 2 | **Voice**: TTS per line, then STT, compared with the line | verified `.mp3` per shot | Runs before any video is paid for. A wrong take costs cents; one retry, then the run fails instead of shipping a wrong line. |
-| 3 | **Image → video → lip-sync** per shot, in parallel | one image per speaker (reused across shots), a clip per shot | Audio is padded with silence (never words) so each clip is long enough; clip length follows the audio. |
-| 4 | **Assembly**: FFmpeg normalize to 1080×1920/30 fps, concatenate | `final.mp4` | Speech is never cut; over 30 s of speech fails before video spend. |
-| 5 | **Final check**: STT on `final.mp4` | pass/fail + word diff | Lip-sync re-encodes audio, so the file that ships is what gets verified. |
+| 1 | **Plan**: one LLM call, Pydantic structured output | setting, characters, one shot per line + motion prompt | quoted lines are regex-extracted and locked; the LLM's copy is discarded, so it can't paraphrase |
+| 2 | **Voice**: TTS, then STT vs. the line | verified `.mp3` per shot | runs before any video spend; one retry, then fail rather than ship a wrong line |
+| 3 | **Image → video → lip-sync**, shots in parallel | one image per speaker, one clip per shot | audio padded with silence, never words; clip length follows the audio |
+| 4 | **Assembly**: FFmpeg, 1080×1920/30 fps | `final.mp4` | speech never cut; >30 s of speech fails before video spend |
+| 5 | **Final check**: STT on `final.mp4` | pass/fail + word diff | lip-sync re-encodes audio, so verify what ships |
 
-State and media: everything lands in `runs/<run_id>/`, and `run.json` records the plan, every
-paid call (model, wall time, billable units, ok/error) and both verbatim checks. That manifest is
-what the benchmark reads.
+State: `runs/<run_id>/` holds every artifact; `run.json` records the plan, every paid call (model,
+time, billable units, outcome) and both checks. The benchmark reads it.
 
-### Growing it, one failure at a time
+**Growing it, one failure at a time.** The full graph (`pipeline run`) exists but was built first,
+which was the wrong order. The path I'd take from v0:
 
-Each addition is justified by a failure it removes, not by architecture for its own sake.
-
-| Step | Add | Because |
+| | Add | Because |
 |---|---|---|
-| v1 | stage cache keyed by input hash; resume a run; backoff on 429s; numeral-aware text matching | a crash during video loses every dollar spent; rate limits burn retries; "25" vs "twenty-five" fails a correct take |
-| v2 | per-asset gates (face-identity similarity across shots, vision-model prompt check) that regenerate only the failed asset | at 2+ shots the most visible defect is the character changing face; redoing a whole shot for a bad voice wastes video spend |
-| v3 | LangGraph graph: script quality gate, shot-list approval before video spend, optional shot review, durable checkpoints | human approval only earns its cost right before the expensive step; pauses need state that survives a restart |
-
-The v3 graph exists in the repo (`pipeline run`). It was built first, which was the wrong order; v0
-is what I'd start with in practice.
+| v1 | stage cache by input hash, resumable runs, 429 backoff, numeral-aware matching | a crash mid-video loses all spend; "25" vs "twenty-five" fails a correct take |
+| v2 | per-asset gates (face identity across shots, vision prompt check), regenerate only the failed asset | at 2+ shots the most visible defect is a changing face |
+| v3 | LangGraph: script gate, shot-list approval before video spend, shot review, durable checkpoints | human review pays off only right before the expensive step |
 
 ## Part 3. Metrics and evaluation
 
-### What we measure
-
 | Tier | Metrics | Use |
 |---|---|---|
-| **Hard gates** | spoken lines word for word; duration 8–30 s; run completed | must be 100%; any miss rejects a pipeline version regardless of other scores |
-| **Automatic** | cost per output second; p50/p90 latency per stage; retry and failure rate per stage; face-identity similarity between shots; vision-model prompt adherence; lip-sync offset; frozen/black frame detection | tracked per run, compared across versions |
-| **Human** | blind pairwise "A or B" on motion, identity, lip-sync, overall; acting and emotion; "would I watch the next episode" | the real quality signal; pairwise is more consistent than 1–5 scores |
+| **Hard gates** | word-for-word lines, duration 8–30 s, run completed | must be 100%, or the version is rejected |
+| **Automatic** | cost per output second, p50/p90 latency per stage, retry/failure rate, face-identity similarity, vision prompt adherence, lip-sync offset, frozen/black frames | tracked per run, compared across versions |
+| **Human** | blind pairwise A/B on motion, identity, lip-sync, overall | the real quality signal until automatic judges agree with it (e.g. 85%) |
 
-Automatic quality scores only replace human review once they agree with human pairwise choices
-often enough (target ~85%); until then they're for spotting problems, not making decisions.
-
-### Eval process
-
-- **Test set** (`bench/ideas.json`): ideas tagged by the risk they test: multiple speakers,
-  numerals and names (verbatim risk), long lines, action, low light, free mode (no quotes). Every
-  failure found in real use becomes a new case.
-- **Variants, not models**: a variant is any config change (model, prompt, parameter, pipeline
-  version). Upstream steps are held fixed so only the changed step differs; each case runs several
-  times because generation is random.
-- **Regression tiers by cost**: (0) offline tests with mocked providers, every commit, free;
-  (1) plan + voice + STT over the whole test set, every PR, cents; (2) full paid bench on changed
-  variants, on demand or nightly, with a budget cap.
-- **Comparing versions**: every run is stamped with git commit, config hash and pipeline version
-  and appended to one history file. Ship rule: hard gates 100%, pairwise win rate ≥ 50% at the
-  lower confidence bound, cost per second within budget.
-
-### First week vs. later
+**Eval process.** Test set (`bench/ideas.json`) tagged by risk: multiple speakers, numerals and
+names, long lines, action, low light, no quotes; every real failure becomes a case. A *variant* is
+any config change (model, prompt, parameter, version); upstream steps are held fixed so only the
+change differs. Regression tiers by cost: offline mocked tests on every commit (free), plan + voice
++ STT over the test set on every PR (cents), full paid bench on demand (dollars, capped). Every run
+is stamped with commit and config hash. Ship rule: hard gates 100%, pairwise win rate ≥ 50%, cost
+per second within budget.
 
 | First week | Later |
 |---|---|
-| hard gates in code (done: verbatim ×2, duration) | automatic quality judges calibrated against human ratings |
-| `run.json` per run with cost and latency (done) | nightly paid regression in CI |
-| bench on fixed inputs + blind review page (done) | trends dashboard across versions |
-| test set of 6–8 tagged ideas | failures from real use flowing into the test set automatically |
-| offline tests for text locking and verbatim matching (done) | cross-episode character identity store |
+| hard gates in code (done) · `run.json` with cost and latency (done) | automatic judges calibrated on human ratings |
+| bench on fixed inputs + blind review (done) · offline end-to-end tests (done) | nightly paid regression in CI, trends dashboard |
+| test set grown to 6–8 tagged ideas | real failures flowing into the test set automatically |
 
-## Model choice: what the bench says
+## Model choice
 
-Method: 3 ideas; plan, voices and images generated once per idea and shared; only the video model
-changes; lip-sync, assembly and the final check run identically. Prices from fal.ai's pricing API
-at run time. Quality rated blind, A/B shuffled. Full report: `bench/REPORT.md`.
+Same plan, voices and images per idea; only the video model changes. Live fal.ai prices; blind
+A/B rating. Details: `bench/REPORT.md`.
 
 | | Kling v4 | Kling v1.6 standard |
 |---|---|---|
-| finished / verbatim / duration in range | 3/3 / 3/3 / 3/3 | 3/3 / 3/3 / 3/3 |
-| cost per video (video + lip-sync) | $1.89 | $0.86 |
-| video latency per clip, p50 / p90 | 263 s / 300 s | 171 s / 186 s |
-| blind rating: motion / identity / lip-sync / overall | 3.7 / 3.7 / 3.0 / 3.0 | 3.7 / 4.7 / 3.3 / 3.3 |
-| ideas won | 1 | 2 |
+| finished / verbatim / duration | 3/3 / 3/3 / 3/3 | 3/3 / 3/3 / 3/3 |
+| cost per video · latency per clip (p50) | $1.89 · 263 s | $0.86 · 171 s |
+| rating: motion / identity / lip-sync / overall | 3.7 / 3.7 / 3.0 / 3.0 | 3.7 / 4.7 / 3.3 / 3.3 |
 
-**Decision: Kling v1.6 standard.** v4 is 2.2× the cost and 1.5× slower, and wasn't rated better.
-When quality is indistinguishable, cost decides. Plan, voice and images cost $0.03–0.04 per video,
-so the video step is where money goes.
-
-What the ratings point to next: lip-sync scored lowest for both models, and it's a shared step,
-so swapping video models can't fix it; the next variant to test is a one-call talking-avatar
-model against the video + lip-sync chain. v4's face drifted on one idea, which an automatic
-face-similarity check would catch. Low motion on one idea for both models points at the motion
-prompt, not the model. Limits: 3 ideas, one run, one rater; certain on cost and latency, not on a
-0.3-point quality gap, but v4 would need to be clearly better to justify its price.
+**Decision: v1.6.** v4 is 2.2× the cost and wasn't rated better; when quality ties, cost decides.
+Lip-sync scored lowest for both and is a shared step, so the next variant to test is a one-call
+talking-avatar model against video + lip-sync. Limits: 3 ideas, one run, one rater.
 
 ## What I cut and why
 
 | Cut | Why | Done properly |
 |---|---|---|
-| no human checkpoints in v0 | one command, no pauses, as the task asks | shot-list approval before video spend (exists in v3) |
-| one voice retry, then fail | shipping a wrong line is worse than failing | retries with a different voice and settings, then flag for a human |
-| no identity check between shots | 1–2 shots of one speaker each rarely drift visibly | face-embedding similarity against the reference image |
-| exact word matching, numerals not normalized | strict on purpose given the requirement | normalize numerals and names on both sides, log the diff |
-| local files, no database | nothing to install beyond FFmpeg | object storage + run records, as in v3 |
-| no backoff or rate-limit handling | single runs never hit limits | exponential backoff with jitter; 429s don't use up quality retries |
-| benchmark quality rated by one person on 3 ideas | enough to get the harness and cost data | 6–8 ideas, several runs each, more than one rater |
+| no human checkpoints in v0 | one command, as the task asks | shot-list approval before video spend |
+| one voice retry, then fail | a wrong line is worse than a failed run | retry with other voice settings, then flag |
+| no identity check, no backoff, local files only | 1–2 shots rarely drift; single runs don't hit limits | face-embedding gate, backoff, object storage + run records |
+| quality rated by one person on 3 ideas | enough for cost data and the harness | 6–8 ideas, several runs, several raters |
 
-## Part 5. How I worked with AI [YOU]
+## Part 5. How I worked with AI
 
-<!-- Your reflection. Moments from the sessions you could use:
-- Claude Code built most of the code; I set the constraints (verbatim by construction, voice
-  before video, every paid call recorded) and reviewed every change.
-- Switching to Kling v4: the model's schema differs from v1.6 (`start_image_url`, integer
-  duration 3-30 instead of "5"/"10"). It was checked against fal's published schema before editing,
-  not assumed from the old wrapper.
-- AI misses: the README kept describing 5/10 s clips after the switch; real API keys ended up
-  in .env.example and were caught before commit.
-- The first version was the full 9-stage graph; the feedback made clear the simple path should
-  have come first, so v0 was rebuilt as a 5-step script.
-- Add 1-2 chat links or exports. -->
+Claude Code wrote almost all of the code. The harness is `CLAUDE.md` in the repo: target design,
+canonical data shapes and non-negotiables, read at the start of every session so the agent builds
+against one spec and flags conflicts instead of improvising. I set the constraints and checks:
+quoted lines never pass through an LLM; voice is verified before any video spend; every paid call is
+recorded; offline mocked tests run before anything costs money.
+
+Where AI was wrong or needed correcting:
+- The first version was the full 9-stage graph, straight from the spec. It worked but buried the
+  simple path; v0 was rebuilt as a 5-step script.
+- Kling v4 changed the API (`start_image_url`, integer 3–30 s instead of "5"/"10"); the agent
+  checked fal's published schema instead of reusing the old wrapper. The README still described
+  5/10 s clips afterwards; docs drift had to be caught in review.
+- The first benchmark duplicated ~60 lines of the pipeline. Merging them introduced a bug (a
+  keyword passed twice, crashing every successful variant), caught by a new offline end-to-end test
+  before any paid run.
+- I switched the default to Kling v4 before measuring it; the benchmark reversed that. Model choices
+  now go through the bench.

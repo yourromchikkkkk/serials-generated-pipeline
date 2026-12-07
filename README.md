@@ -4,7 +4,7 @@ An agent that turns a 1–3 sentence idea into an 8–30 s vertical video in whi
 matches the input **word for word**. One command, one video file.
 
 - **Note** (stack, data flow, metrics, what I cut, AI use): [`docs/NOTE.md`](docs/NOTE.md)
-- **Example videos:** <!-- TODO step 4: links to 1-2 final.mp4 -->
+- **Example videos:** [elevator.mp4](https://github.com/yourromchikkkkk/serials-generated-pipeline/releases/download/v0-examples/elevator.mp4) (2 shots, 8.4 s) · [odysseus.mp4](https://github.com/yourromchikkkkk/serials-generated-pipeline/releases/download/v0-examples/odysseus.mp4) (4 shots, 11.6 s)
 - **Benchmark results:** [`bench/REPORT.md`](bench/REPORT.md)
 
 ## Requirements
