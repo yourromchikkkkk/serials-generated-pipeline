@@ -1,31 +1,130 @@
 # serials-generated-pipeline
 
-## Stack
+An agent that turns a 1–3 sentence idea into an 8–30 s vertical video in which every spoken line
+matches the input **word for word**. One command, one video file.
 
-LangGraph (orchestration) · LiteLLM (LLM routing) · fal.ai (image/video/voice/lip-sync
-generation) · FFmpeg (assembly) · MongoDB (result storage) · MinIO (object storage).
+- **Note** (stack, data flow, metrics, what I cut, AI use): [`docs/NOTE.md`](docs/NOTE.md)
+- **Example videos:** <!-- TODO step 4: links to 1-2 final.mp4 -->
+- **Benchmark results:** [`bench/REPORT.md`](bench/REPORT.md)
 
-## Setup
+## Requirements
+
+| What | Why |
+|---|---|
+| Python 3.11+, [uv](https://docs.astral.sh/uv/) | dependencies and the `pipeline` command |
+| FFmpeg on `PATH` (`brew install ffmpeg`) | audio padding, assembly, extracting audio for the final check |
+| `FAL_KEY` | fal.ai: image, video, voice and lip-sync generation |
+| `OPENAI_API_KEY` | plan LLM (`gpt-4o-mini`) and speech-to-text checks (`gpt-4o-mini-transcribe`) |
+
+## Quick start (v0)
 
 ```bash
-brew install ffmpeg          # ffmpeg-python is just bindings — the ffmpeg/ffprobe CLI binaries
-                              # must be on PATH for the video gate and (later) assembly
-uv sync                      # installs deps + dev tools into .venv
-cp .env.example .env         # fill in FAL_KEY, OPENAI_API_KEY / ANTHROPIC_API_KEY, etc.
-docker compose up -d         # starts litellm (:4000), mongodb (:27017), minio (:9000/:9001)
+uv sync
+cp .env.example .env    # fill in FAL_KEY and OPENAI_API_KEY
+uv run pipeline mvp 'Maya glares at Den as the elevator doors close. She says "You are late again."'
+uv run pipeline mvp -f test_scripts/1/test_script.txt
 ```
 
-## Usage
+Prints the path to `runs/<run_id>/final.mp4`. The run folder holds every intermediate file and
+`run.json`: the plan, every paid call (model, wall time, billable units, outcome) and both
+verbatim checks. A run takes about 4–7 minutes, almost all of it video and lip-sync generation.
+
+`--plan-only` stops after the plan (no paid media calls).
+
+### How it works
+
+1. **Plan.** One LLM call with structured output returns a setting, the characters and one shot per
+   spoken line. Quoted lines in the input are extracted by regex and locked. The LLM's copy of them
+   is discarded, so it cannot paraphrase. With no quotes, the LLM writes 1–2 lines once, and that
+   text is then locked.
+2. **Voice.** TTS per line, then speech-to-text on the audio, compared word for word with the source
+   line. One retry, then the run fails rather than ship a wrong line. This runs before any video is
+   paid for.
+3. **Image, video, lip-sync.** One image per speaker, image-to-video per shot (clip length chosen
+   from the audio length, within what the video model allows), then lip-sync with the verified
+   audio.
+4. **Assembly.** FFmpeg normalizes to 1080×1920 at 30 fps and concatenates. Videos shorter than 8 s
+   get the last frame held. Speech over 30 s fails before any video spend. Speech is never cut.
+5. **Final check.** Speech-to-text on the delivered `final.mp4`, compared with all the lines.
+
+### Models
+
+Each is overridable in `.env` (see `.env.example`).
+
+| Step | Default | Setting |
+|---|---|---|
+| plan | `openai/gpt-4o-mini` | `MVP_LLM_MODEL` |
+| speech-to-text | `openai/gpt-4o-mini-transcribe` | `MVP_STT_MODEL` |
+| image | `fal-ai/flux/dev` | `FAL_CHARACTER_MODEL` |
+| voice | `fal-ai/elevenlabs/tts/turbo-v2.5` | `FAL_VOICE_MODEL` |
+| video | `fal-ai/kling-video/v1.6/standard/image-to-video` | `FAL_VIDEO_MODEL` |
+| lip-sync | `fal-ai/sync-lipsync` | `FAL_LIPSYNC_MODEL` |
+
+The video model is the one that matters: it is about 95% of the cost of a video. Kling v1.6
+standard was kept over Kling v4 after the benchmark below: rated equal or better at 45% of the
+cost ([`bench/REPORT.md`](bench/REPORT.md)).
+
+## Benchmark
+
+Compares video models on identical inputs. For each idea in the test set, the plan, the verified
+voices and the character images are generated **once**; every video model then gets the same
+images, motion prompts and audio, and runs video → lip-sync → assembly → final check. Differences
+come from the video model, not from a different plan, seed or voice take.
 
 ```bash
+uv run pipeline bench                                  # all ideas, Kling v4 vs Kling v1.6 standard
+uv run pipeline bench --only elevator                  # one idea
+uv run pipeline bench --models kling/v4/image-to-video,fal-ai/kling-video/v1.6/standard/image-to-video
+```
+
+Test set: [`bench/ideas.json`](bench/ideas.json), each idea tagged with the risk it covers. Costs
+use fal.ai's pricing API at run time. Output in `bench/runs/<bench_id>/`:
+
+- `summary.md`: per model: runs finished, verbatim and duration pass rates, cost per video and per
+  output second, latency p50/p90
+- `results.csv`: one row per paid call, with cost
+- `review.html`: blind side-by-side page; rate 1–5 and download `ratings.json` (model names are in
+  `key.json`, open it after rating)
+
+Latest run (3 ideas, 2 models, about $8.30 in total):
+
+| | Kling v4 | Kling v1.6 standard |
+|---|---|---|
+| finished / verbatim / duration 8–30 s | 3/3 / 3/3 / 3/3 | 3/3 / 3/3 / 3/3 |
+| cost per video (video + lip-sync) | $1.89 | $0.86 |
+| video latency per clip, p50 / p90 | 263 s / 300 s | 171 s / 186 s |
+| blind rating, overall (1–5, mean) | 3.0 | 3.3 |
+| ideas won (overall) | 1 | 2 |
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+Offline, no network, no paid calls: line extraction and locking, verbatim matching and word diffs,
+plan validation, and `mvp` and `bench` end to end with every provider mocked (real FFmpeg on tiny
+generated media).
+
+## Full pipeline (v3): where v0 grows
+
+`pipeline run` is the full design from [`CLAUDE.md`](CLAUDE.md): LangGraph orchestration, a script
+quality gate, shot-list approval before any video spend, per-asset gates with targeted
+regeneration, optional shot review, a lip-sync gate, MongoDB run records and MinIO media storage.
+It was built before v0; [`docs/NOTE.md`](docs/NOTE.md) describes the order I'd add these pieces in,
+and [`ROADMAP.md`](ROADMAP.md) lists what's still missing (durable checkpoints, backoff, HITL
+timeouts).
+
+```bash
+cp .env.example .env    # also ANTHROPIC_API_KEY and LITELLM_MASTER_KEY
+docker compose up -d    # LiteLLM (:4000), MongoDB (:27017), MinIO (:9000/:9001)
 uv run pipeline run "A detective finds a note that isn't from who she thinks." --shot-review
 ```
 
-The run pauses at each human-in-the-loop checkpoint — clarifying questions, a Tarantino score
-below threshold (or retries exhausted), shot-list approval, and (if `--shot-review` is set) each
-shot's generated assets — and prompts interactively in the terminal.
+The run pauses at each human checkpoint and prompts in the terminal.
 
-### `pipeline run` options
+<details>
+<summary><code>pipeline run</code> options</summary>
 
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -45,48 +144,26 @@ shot's generated assets — and prompts interactively in the terminal.
 | `--lipsync-retry-limit` | int | 0 (single attempt) | Max retries for the lip-sync gate per shot before flagging it for review |
 | `--lipsync-confidence-threshold` | float (0-1) | unset (gate records score only, never rejects) | Sync-confidence cutoff for the lip-sync gate |
 
-Run `uv run pipeline run --help` for the same list from the CLI itself.
+The verbatim requirement has no flag: it is always on.
 
-Note: the voice gate's verbatim-match requirement is always on (`verbatim_match_required` has no
-CLI flag) — the spoken line matching the source dialogue word-for-word is a hard requirement of
-this pipeline, not a configurable quality target.
+</details>
+
+Known v3 limitations: graph state is in memory (a crash loses the run); retries have no backoff;
+multi-character shots pass only the first character's image to the video model; quality gates
+ask a general vision model for a 0–1 score instead of using dedicated models. Details and fixes in
+[`ROADMAP.md`](ROADMAP.md).
 
 ## Project layout
 
 ```
-config/litellm/           LiteLLM proxy model config
-src/pipeline/clients/     LiteLLM / fal.ai / MinIO / MongoDB client factories
-src/pipeline/graph/       LangGraph state (Run) and graph wiring (base.py)
-src/pipeline/graph/nodes/ One module per pipeline stage
-src/pipeline/cli.py       CLI entry point
-docker-compose.yml        LiteLLM + MongoDB + MinIO containers
+src/pipeline/mvp/         v0: run.py (pipeline), plan.py (LLM plan), dialogue.py (verbatim), bench.py
+src/pipeline/clients/     fal.ai, LiteLLM, MinIO, MongoDB clients
+src/pipeline/graph/       v3: LangGraph state, wiring and one module per stage (nodes/)
+src/pipeline/cli.py       `pipeline mvp | bench | run`
+bench/ideas.json          benchmark test set
+test_scripts/             sample inputs
+tests/                    offline tests
+docs/NOTE.md              submission note
+config/litellm/           LiteLLM proxy config (v3)
+docker-compose.yml        LiteLLM + MongoDB + MinIO (v3)
 ```
-
-## Compromises
-
-Pragmatic tradeoffs made to get an end-to-end pipeline working.
-
-- **Vision-LLM gates instead of specialized models.** Video content-match, character-consistency,
-  and lip-sync-confidence checks all ask a general vision model (`vision_gate_model`) for a 0-1
-  score, rather than using embedding-similarity or a purpose-built lip-sync-detection model. Good
-  enough to gate on, cheaper to build than integrating a dedicated model per check.
-- **In-memory graph checkpointing.** `MemorySaver` gets human-in-the-loop interrupts working
-  correctly within one process, but a run doesn't survive a crash or restart — there's no way to
-  resume a `run_id` from a different invocation yet.
-- **Thread pool, not a distributed queue.** Per-shot parallelism is a local `ThreadPoolExecutor`
-  (max 4 workers), not the Redis/queue-based worker pool the original design sketch considered.
-  Redis was removed from the stack rather than left half-wired for a capability nothing uses.
-- **One reference image per shot, even with multiple characters.** Every character in a shot gets
-  a generated/cached reference, but only the first is actually passed to the image-to-video call —
-  simplest way to satisfy an image-to-video provider's single-image input, at the cost of
-  consistency for every character after the first.
-- **Characterless shots get an uncached, one-off scene image.** Shots with no named character
-  generate a throwaway establishing image from the scene description to satisfy the video
-  provider's image-to-video requirement, instead of a properly cached, reviewable asset type.
-- **Exact-match verbatim checking.** The voice gate normalizes only case and whitespace before
-  comparing the transcript to source dialogue — strict on purpose, since verbatim delivery is a
-  hard requirement, but it can flag technically-correct audio as a retry over STT quirks (e.g.
-  "5" vs. "five").
-- **No retry backoff.** Generation retries fire immediately up to the configured limit, with no
-  exponential backoff or special handling for rate-limit responses — simplest way to get the
-  retry-until-limit loop working first.
