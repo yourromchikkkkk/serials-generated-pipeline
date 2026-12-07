@@ -3,3 +3,10 @@ __pycache__/
 *.pyc
 .env
 .DS_Store
+runs/
+bench/runs/
+*.egg-info/
+.claude-flow/
+feedback.md
+AI_Engineer_test_task_AI-first.pdf
+notion_export/
